@@ -144,6 +144,10 @@ pub struct CompactionManager {
 
     /// Active provider name for resolving `[compaction.providers.<name>]` overrides
     active_provider: Option<String>,
+    /// Per-session `JCODE_COMPACTION_*` env overrides sent by the client.
+    /// A shared daemon serves many seats, so these layer over the daemon's
+    /// config for this session only and survive `reset()`.
+    env_overrides: Vec<(String, String)>,
 
     // ── Proactive mode state ───────────────────────────────────────────────
     /// Rolling window of observed token counts, one entry per turn snapshot.
@@ -191,6 +195,7 @@ impl CompactionManager {
             mode,
             compaction_config: cfg,
             active_provider: None,
+            env_overrides: Vec::new(),
             token_history: VecDeque::with_capacity(TOKEN_HISTORY_WINDOW + 1),
             turns_since_last_compact: 0,
             embedding_history: VecDeque::with_capacity(EMBEDDING_HISTORY_WINDOW + 1),
@@ -201,7 +206,39 @@ impl CompactionManager {
 
     /// Reset all compaction state
     pub fn reset(&mut self) {
+        let env_overrides = std::mem::take(&mut self.env_overrides);
         *self = Self::new();
+        self.set_env_overrides(env_overrides);
+    }
+
+    /// Layer client-supplied compaction env vars over the daemon config for
+    /// this session. Unrecognized keys are ignored, so a full client env
+    /// snapshot can be passed. An empty list restores daemon defaults.
+    pub fn set_env_overrides(&mut self, env: Vec<(String, String)>) {
+        let env: Vec<(String, String)> = env
+            .into_iter()
+            .filter(|(k, _)| crate::config::COMPACTION_ENV_VARS.contains(&k.as_str()))
+            .collect();
+        let mut cfg = crate::config::config().compaction.clone();
+        cfg.apply_env_pairs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        self.mode = cfg.mode.clone();
+        self.compaction_config = cfg;
+        self.env_overrides = env;
+        self.refresh_context_cap();
+    }
+
+    fn override_max_context_tokens(&self) -> Option<usize> {
+        let mut probe = crate::config::CompactionConfig {
+            max_context_tokens: usize::MAX,
+            ..Default::default()
+        };
+        probe.apply_env_pairs(
+            self.env_overrides
+                .iter()
+                .filter(|(k, _)| k == "JCODE_MAX_CONTEXT_TOKENS")
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        );
+        (probe.max_context_tokens != usize::MAX).then_some(probe.max_context_tokens)
     }
 
     pub fn with_budget(mut self, budget: usize) -> Self {
@@ -258,9 +295,13 @@ impl CompactionManager {
 
     fn refresh_context_cap(&mut self) {
         let live_cfg = &crate::config::config().compaction;
-        self.compaction_config.max_context_tokens = live_cfg.max_context_tokens;
+        // A per-session env override beats both the global and the
+        // per-provider config cap.
+        let env_cap = self.override_max_context_tokens();
+        self.compaction_config.max_context_tokens =
+            env_cap.unwrap_or(live_cfg.max_context_tokens);
         self.compaction_config.providers = live_cfg.providers.clone();
-        let cap = self.context_cap_override.unwrap_or_else(|| {
+        let cap = self.context_cap_override.or(env_cap).unwrap_or_else(|| {
             self.compaction_config
                 .effective_max_context_tokens(self.active_provider.as_deref())
         });

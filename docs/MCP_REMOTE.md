@@ -72,6 +72,26 @@ opening a browser. Background startup and ordinary connection attempts never
 start an interactive login. A rejected or missing credential reports the
 appropriate explicit login command rather than waiting for human interaction.
 
+### Endpoints with query options
+
+Some servers, including Supabase, include endpoint options such as
+`read_only=true` and `features=docs%2Cdatabase` in their OAuth resource identifier.
+RFC 9728 permits this. Jcode accepts the metadata resource when its canonical
+scheme, host, port and path match the configured endpoint. If the metadata
+includes a query, that query must exactly match the configured URL's query,
+including parameter order and encoding. Unexpected queries and fragments are
+rejected. Queryless metadata remains compatible with endpoint query options.
+
+Authorization and token requests preserve the validated metadata resource,
+including its query. MCP requests retain the configured endpoint options.
+If you change provider-required resource options, reauthorize with
+`jcode mcp login <name>`.
+
+If login reports `OAuth protected-resource metadata does not match the MCP
+resource` even though the URLs match, update Jcode. Older builds rejected all
+query-bearing resource identifiers. Do not remove `read_only=true` to work
+around this error, because doing so can enable writes.
+
 The MCP management tool accepts ad-hoc remote connections through `url`,
 `transport`, and `headers`, or connects a named configured server without those
 fields. `command`, `args`, and `env` remain the local stdio connection fields.

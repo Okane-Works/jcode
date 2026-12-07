@@ -850,7 +850,12 @@ async fn discover(mcp_url: &str) -> Result<Discovery> {
     for endpoint in prm_urls {
         if let Some(meta) = get_json::<ProtectedResourceMetadata>(&endpoint, local).await? {
             let resource_url = checked_url(&meta.resource, local)?;
-            if resource_url.query().is_some() || canonical_resource(&meta.resource) != resource {
+            // RFC 9728 permits query-bearing resource identifiers. Providers
+            // such as Supabase bind read-only and feature options this way.
+            // Never accept metadata that changes the configured resource query.
+            if (resource_url.query().is_some() && resource_url.query() != parsed.query())
+                || canonical_resource(&meta.resource) != resource
+            {
                 bail!("OAuth protected-resource metadata does not match the MCP resource");
             }
             if meta.authorization_servers.is_empty() {

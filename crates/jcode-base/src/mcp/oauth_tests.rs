@@ -109,6 +109,7 @@ struct Options {
     no_metadata: bool,
     delay_refresh: bool,
     metadata_trailing_slash: bool,
+    metadata_query: Option<String>,
 }
 
 #[derive(Default)]
@@ -124,6 +125,7 @@ struct State {
 
 struct Fixture {
     origin: String,
+    resource_query: Option<String>,
     state: Arc<Mutex<State>>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -144,6 +146,7 @@ impl Fixture {
         }));
         let shared = state.clone();
         let base = origin.clone();
+        let resource_query = options.metadata_query.clone();
         let server = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
@@ -163,13 +166,19 @@ impl Fixture {
         });
         Self {
             origin,
+            resource_query,
             state,
             server,
         }
     }
 
     fn resource(&self) -> String {
-        format!("{}/mcp", self.origin)
+        let mut resource = format!("{}/mcp", self.origin);
+        if let Some(query) = &self.resource_query {
+            resource.push('?');
+            resource.push_str(query);
+        }
+        resource
     }
 
     fn entry(&self, expired: bool) -> StoredOAuth {
@@ -296,11 +305,15 @@ fn route(
 ) -> String {
     let url = url::Url::parse(&format!("{origin}{target}")).unwrap();
     let path = url.path();
-    let resource = if options.metadata_trailing_slash {
+    let mut resource = if options.metadata_trailing_slash {
         format!("{origin}/mcp/")
     } else {
         format!("{origin}/mcp")
     };
+    if let Some(query) = &options.metadata_query {
+        resource.push('?');
+        resource.push_str(query);
+    }
     let issuer = format!("{origin}/tenant");
     if path == "/mcp" && method == "POST" {
         if state.refresh_count > 0
@@ -311,8 +324,12 @@ fn route(
         let challenge = if options.no_challenge {
             String::new()
         } else {
+            let query = url
+                .query()
+                .map(|query| format!("?{query}"))
+                .unwrap_or_default();
             format!(
-                "WWW-Authenticate: Basic realm=\"ignored\"\r\nWWW-Authenticate: Bearer realm=\"a,b\", resource_metadata = \"{origin}/resource\", scope=\"read\"\r\n"
+                "WWW-Authenticate: Basic realm=\"ignored\"\r\nWWW-Authenticate: Bearer realm=\"a,b\", resource_metadata = \"{origin}/resource{query}\", scope=\"read\"\r\n"
             )
         };
         return response("401 Unauthorized", &challenge, "{}");
@@ -1095,6 +1112,79 @@ async fn exact_validated_metadata_resource_is_preserved_in_grants() {
             .as_deref(),
         Some("access-1")
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn query_bearing_metadata_resource_is_preserved_in_grants() {
+    let _sandbox = Sandbox::new();
+    let fixture = Fixture::new(Options {
+        metadata_query: Some("read_only=true&features=account,database,debugging,docs".into()),
+        ..Default::default()
+    })
+    .await;
+    do_login(&fixture, false).await.unwrap();
+    assert_eq!(
+        stored(&fixture.resource()).unwrap().resource,
+        Some(fixture.resource())
+    );
+    assert_eq!(
+        token_after_unauthorized(&fixture.resource(), Some("access-0"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("access-1")
+    );
+    let state = fixture.state.lock().unwrap();
+    assert!(state.requests.iter().any(|(_, target, _)| {
+        target == "/resource?read_only=true&features=account,database,debugging,docs"
+    }));
+    assert_eq!(state.code_exchanges, 1);
+    assert_eq!(state.refresh_count, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn query_bearing_metadata_rejects_changed_or_unconfigured_queries() {
+    for query in [
+        "",
+        "?read_only=false&features=account,database",
+        "?read_only=true&features=account",
+        "?read_only=true&features=account,database&project_ref=other-project",
+    ] {
+        let fixture = Fixture::new(Options {
+            metadata_query: Some("read_only=true&features=account,database".into()),
+            ..Default::default()
+        })
+        .await;
+        let error = discover(&format!("{}/mcp{query}", fixture.origin))
+            .await
+            .err()
+            .expect("mismatched resource queries must fail discovery");
+        assert_eq!(
+            error.to_string(),
+            "OAuth protected-resource metadata does not match the MCP resource"
+        );
+        assert!(
+            !fixture
+                .state
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .any(|(_, target, _)| {
+                    target.starts_with("/.well-known/oauth-authorization-server")
+                        || target == "/register"
+                })
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queryless_metadata_still_supports_configured_endpoint_queries() {
+    let fixture = Fixture::new(Options::default()).await;
+    let discovery = discover(&format!("{}?read_only=true", fixture.resource()))
+        .await
+        .unwrap();
+    assert_eq!(discovery.resource, fixture.resource());
 }
 
 #[test]

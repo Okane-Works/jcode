@@ -43,21 +43,9 @@ called by `workday upgrade`. Conflict reports go to `~/.jcode/sync/conflict-repo
 - Retire when: upstream builds without it. Likely already fixed upstream; drop
   on the first rebase if it conflicts or becomes empty.
 
-### 2. OpenRig harness integration
-- Commits: OpenRig launch protocol, activity reporting and `--effort`/`--fast`
-  flags, base preset docs, per-seat model and identity fix.
-- Files: `crates/jcode-tui/src/openrig.rs`, `crates/jcode-tui/src/openrig_activity.rs`
-  (new), hooks in `crates/jcode-tui/src/tui/app*.rs`, `tui/backend.rs`,
-  `src/cli/{args,dispatch,tui_launch}.rs`, `docs/openrig/`, and the Anthropic
-  runtime (`crates/jcode-provider-anthropic-runtime/src/{lib,reasoning_request,lib_stream_retries,usage_recording}.rs`).
-- Intent: jcode runs as an OpenRig community-harness seat. It speaks the launch
-  protocol, reports activity (busy, idle, waiting) to OpenRig, keeps idle panes
-  quiet, accepts per-seat model, identity, `--effort` and `--fast` flags, and
-  sends the current Anthropic fast-mode request shape.
-- Conflict hot spots: TUI app lifecycle and remote event handling, CLI
-  dispatch, and Anthropic request building. Keep the hook calls small and
-  re-insert them at upstream's equivalent points.
-- Tests: `cargo test -p jcode-tui openrig`, `cargo test -p jcode-provider-anthropic-runtime`.
+### 2. OpenRig harness integration (dropped 2026-12-07)
+- Dropped when OpenRig was retired from the workday tooling. Upstream had
+  rewritten the TUI lifecycle and CLI dispatch it hooked into. Don't restore it.
 
 ### 3. MCP config precedence
 - Commit: `fix(mcp): let ~/.jcode/mcp.json win over Claude Code global config`
@@ -95,10 +83,13 @@ called by `workday upgrade`. Conflict reports go to `~/.jcode/sync/conflict-repo
   `chatgpt_api_base = "http://127.0.0.1:8787/v1"`,
   `claude_oauth_api_base = "http://127.0.0.1:8787"`. Config, not env, so the
   menubar-launched server picks it up. Unset means upstream behavior.
+- Upstream notes: env reads go through `jcode_env::var` (never `std::env`).
+  The Anthropic URL selection keeps upstream's `direct_transport.tenant` branch
+  first and only swaps the OAuth branch to `oauth_api_url()`.
 - Tests: `cargo test -p jcode-base chatgpt_base`,
   `cargo test -p jcode-provider-anthropic-runtime oauth_api_url`.
 
-### 7. Token efficiency for long-lived OpenRig seats
+### 7. Token efficiency for long-lived seats
 - Commits: `feat(bash): shape output ...` (bundled in `10f08191f`),
   `perf(todo): return only changed items ...`,
   `feat(compaction): stub large stale tool results ...`,
@@ -108,7 +99,7 @@ called by `workday upgrade`. Conflict reports go to `~/.jcode/sync/conflict-repo
   `tool/todo.rs`, `crates/jcode-base/src/compaction.rs`,
   `crates/jcode-config-types/src/lib.rs` (`CompactionConfig`),
   `crates/jcode-base/src/config/env_overrides.rs`.
-- Intent: OpenRig seats grew past 350k tokens. Bash output is cleaned (ANSI,
+- Intent: long-lived seats grew past 350k tokens. Bash output is cleaned (ANSI,
   progress bars, repeated lines) and cut to head+tail at 12k chars, with the full output saved to
   scratch (`JCODE_BASH_OUTPUT_MAX_CHARS`, 0 = legacy). Todo patch writes return
   only deltas. Old large tool results are stubbed in outgoing requests only
@@ -116,5 +107,10 @@ called by `workday upgrade`. Conflict reports go to `~/.jcode/sync/conflict-repo
   overrides let implementer seats compact earlier than leads.
 - Tests: `cargo test -p jcode-app-core bash_`, `cargo test -p jcode-app-core todo`,
   `cargo test -p jcode-base compaction`.
+- Upstream notes: `CompactionConfig` also has upstream's per-provider
+  `providers` overrides. A per-session `JCODE_MAX_CONTEXT_TOKENS` env override
+  beats both the global and per-provider cap, and a session context cap beats
+  both (`refresh_context_cap`). The budget tests live in upstream's
+  `compaction_budget_tests.rs`; only the per-seat env test is ours.
 - Related local config (not code): `~/.jcode/hooks/rtk-rewrite.py` wired as
   `[hooks] pre_tool_transform` routes bash through `rtk rewrite`.
